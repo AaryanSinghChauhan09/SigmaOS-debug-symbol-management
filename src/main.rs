@@ -1,164 +1,104 @@
-//! SigmaOS-debug-symbol-management — CLI over the persistent management store.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! sigmaos-dbgsyms — debug symbol CLI.
 //!
-//! Commands:
-//!   management add <id> <name> [kind] [detail]
-//!   management list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
-//!
-//! Store location: `--store PATH`, `$SIGMAOS_DEBUG_SYMBOL_MANAGEMENT_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/debug-symbol-management.db`.
+//! Usage:
+//!   sigmaos-dbgsyms build-id <elf-file>
+//!   sigmaos-dbgsyms lookup <hex-build-id> [debug-root]
+//!   sigmaos-dbgsyms scan <debug-root> [max]
+//!   sigmaos-dbgsyms urls               # debuginfod endpoints
+//!   sigmaos-dbgsyms check              # probe debuginfod endpoints
 
-use std::path::PathBuf;
+use debug_symbol_management as lib;
+use std::path::Path;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use debug_symbol_management::{DebugSymbolManagement, Event, Management};
-
-fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("sigmaos-debug-symbol-management: {msg}");
-    ExitCode::FAILURE
-}
-
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-debug-symbol-management [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 management add <id> <name> [kind] [detail]\n\
-         \x20 management list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
-    );
-    std::process::exit(2);
-}
-
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_DEBUG_SYMBOL_MANAGEMENT_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/debug-symbol-management.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/debug-symbol-management.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("debug-symbol-management.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
-    }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 2 {
+        eprintln!("usage: sigmaos-dbgsyms <build-id|lookup|scan|urls|check> ...");
+        return ExitCode::from(2);
     }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
-    let mut store = match DebugSymbolManagement::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "management" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_management(Management {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+    match args[1].as_str() {
+        "build-id" => {
+            if args.len() < 3 {
+                return ExitCode::from(2);
+            }
+            match lib::read_build_id(Path::new(&args[2])) {
+                Some(b) => {
+                    println!("{}", b.hex);
+                    ExitCode::SUCCESS
+                }
+                None => {
+                    eprintln!("no build-id");
+                    ExitCode::FAILURE
                 }
             }
-            Some("list") => {
-                for it in store.managements() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "stats" => {
-            println!("managements: {}", store.management_count());
-            println!("events: {}", store.event_count());
         }
-        _ => usage(),
-    }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
+        "lookup" => {
+            if args.len() < 3 {
+                return ExitCode::from(2);
+            }
+            let root = args.get(3).map(Path::new).unwrap_or(Path::new("/"));
+            let hex = args[2].trim();
+            let p = lib::build_id_path(
+                root,
+                &lib::BuildId {
+                    hex: hex.to_string(),
+                    bytes: vec![],
+                },
+            );
+            if p.exists() {
+                println!("{}", p.display());
+                ExitCode::SUCCESS
+            } else {
+                eprintln!("not found: {}", p.display());
+                ExitCode::FAILURE
+            }
+        }
+        "scan" => {
+            let root = args
+                .get(2)
+                .map(Path::new)
+                .unwrap_or(Path::new("/usr/lib/debug"));
+            let max = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(500);
+            let files = lib::scan_debug_root(root, max);
+            println!("{} debug file(s)", files.len());
+            let with_id = files.iter().filter(|f| f.build_id.is_some()).count();
+            println!("{with_id} with build-id");
+            for f in files.iter().take(20) {
+                let id = f
+                    .build_id
+                    .as_ref()
+                    .map(|b| b.hex[..12.min(b.hex.len())].to_string())
+                    .unwrap_or_default();
+                println!("  {} {} ({} bytes)", f.path.display(), id, f.size);
+            }
+            ExitCode::SUCCESS
+        }
+        "urls" => {
+            let urls = lib::debuginfod_urls();
+            if urls.is_empty() {
+                println!("no debuginfod URLs configured");
+            }
+            for u in urls {
+                println!("{u}");
+            }
+            ExitCode::SUCCESS
+        }
+        "check" => {
+            let urls = lib::debuginfod_urls();
+            if urls.is_empty() {
+                println!("no URLs configured");
+                return ExitCode::SUCCESS;
+            }
+            for (u, ok) in lib::check_debuginfod(&urls) {
+                println!("{} {}", if ok { "OK " } else { "FAIL" }, u);
+            }
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!("usage: sigmaos-dbgsyms <build-id|lookup|scan|urls|check> ...");
+            ExitCode::from(2)
         }
     }
-    ExitCode::SUCCESS
 }

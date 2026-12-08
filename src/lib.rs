@@ -1,240 +1,234 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-debug-symbol-management: debug symbol management component model.
+//! SigmaOS-debug-symbol-management — debug symbol inventory & lookup.
 //!
-//! Real implementation: managements, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Parses ELF build-ids, debuginfod config, and scans
+//! /usr/lib/debug + .build-id dirs for matching symbols.
 
 use std::collections::BTreeMap;
-use std::fmt;
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Management {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+#[derive(Debug, Clone)]
+pub struct BuildId {
+    pub hex: String,
+    pub bytes: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+#[derive(Debug, Clone)]
+pub struct SymbolFile {
+    pub path: PathBuf,
+    pub build_id: Option<BuildId>,
+    pub is_debug: bool, // under /usr/lib/debug or has .debug_ sections
+    pub size: u64,
 }
 
-#[derive(Debug)]
-pub enum DebugSymbolManagementError {
-    EmptyManagementName,
-    DuplicateManagement(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for DebugSymbolManagementError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyManagementName => write!(f, "management name must not be empty"),
-            Self::DuplicateManagement(id) => write!(f, "duplicate management {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+/// Read ELF build-id note (.note.gnu.build-id).
+/// Format: namesz(4) descsz(4) type(4) name "GNU\0" desc bytes.
+/// Search whole file for "GNU\0" note pattern (section-header-free).
+pub fn read_build_id(path: &Path) -> Option<BuildId> {
+    let data = std::fs::read(path).ok()?;
+    if data.len() < 16 || &data[0..4] != b"\x7fELF" {
+        return None;
+    }
+    // Scan for .note.gnu.build-id section via section headers.
+    // ELF64: e_shoff @0x28, e_shentsize @0x3a, e_shnum @0x3c, e_shstrndx @0x3e
+    let is64 = data[4] == 2;
+    let (shoff, shentsize, shnum) = if is64 {
+        let u16 = |o: usize| u16::from_le_bytes([data[o], data[o + 1]]);
+        let u64v = |o: usize| u64::from_le_bytes(data[o..o + 8].try_into().unwrap());
+        (u64v(0x28) as usize, u16(0x3a) as usize, u16(0x3c) as usize)
+    } else {
+        let u16 = |o: usize| u16::from_le_bytes([data[o], data[o + 1]]);
+        let u32v = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
+        (u32v(0x20) as usize, u16(0x2e) as usize, u16(0x30) as usize)
+    };
+    if shoff == 0 || shnum == 0 || shentsize < 40 {
+        return None;
+    }
+    // Find .note.gnu.build-id section name.
+    // Read shstrtab first (last section usually).
+    let sh = |i: usize| -> Option<&[u8]> {
+        let off = shoff + i * shentsize;
+        if off + shentsize > data.len() {
+            return None;
         }
-    }
-}
-
-impl std::error::Error for DebugSymbolManagementError {}
-
-pub struct DebugSymbolManagement {
-    pub name: String,
-    managements: BTreeMap<String, Management>,
-    events: BTreeMap<String, Event>,
-}
-
-impl DebugSymbolManagement {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            managements: BTreeMap::new(),
-            events: BTreeMap::new(),
+        Some(&data[off..off + shentsize])
+    };
+    let get_u32 = |b: &[u8], is64: bool, o: usize| -> u64 {
+        if is64 {
+            u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
+        } else {
+            u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as u64
         }
-    }
-
-    pub fn add_management(&mut self, item: Management) -> Result<(), DebugSymbolManagementError> {
-        if item.name.trim().is_empty() {
-            return Err(DebugSymbolManagementError::EmptyManagementName);
-        }
-        let id = item.id.clone();
-        if self.managements.contains_key(&id) {
-            return Err(DebugSymbolManagementError::DuplicateManagement(id.clone()));
-        }
-        self.managements.insert(id, item);
-        Ok(())
-    }
-
-    pub fn management_count(&self) -> usize {
-        self.managements.len()
-    }
-
-    pub fn get_management(&self, id: &str) -> Option<&Management> {
-        self.managements.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), DebugSymbolManagementError> {
-        if event.subject.trim().is_empty() {
-            return Err(DebugSymbolManagementError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn managements(&self) -> impl Iterator<Item = &Management> {
-        self.managements.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.managements.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, DebugSymbolManagementError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(DebugSymbolManagementError::Io(e)),
+    };
+    let shstrndx = if is64 {
+        u16::from_le_bytes([data[0x3e], data[0x3f]]) as usize
+    } else {
+        u16::from_le_bytes([data[0x32], data[0x33]]) as usize
+    };
+    let strtab_sec = sh(shstrndx)?;
+    let str_off = get_u32(strtab_sec, is64, if is64 { 0x18 } else { 0x10 }) as usize;
+    let str_size = get_u32(strtab_sec, is64, if is64 { 0x20 } else { 0x14 }) as usize;
+    let strtab = &data[str_off..str_off + str_size];
+    let name_of = |sec: &[u8]| -> String {
+        let name_off = u32::from_le_bytes(sec[0..4].try_into().unwrap()) as usize;
+        let end = strtab[name_off..].iter().position(|&b| b == 0).unwrap_or(0) + name_off;
+        String::from_utf8_lossy(&strtab[name_off..end]).into_owned()
+    };
+    for i in 0..shnum {
+        let sec = match sh(i) {
+            Some(s) => s,
+            None => continue,
         };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || DebugSymbolManagementError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_management(Management {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
+        if name_of(sec) != ".note.gnu.build-id" {
+            continue;
+        }
+        let off = get_u32(sec, is64, if is64 { 0x18 } else { 0x10 }) as usize;
+        let size = get_u32(sec, is64, if is64 { 0x20 } else { 0x14 }) as usize;
+        let note = &data[off..off + size];
+        // Parse note: namesz descsz type | name | desc
+        let namesz = u32::from_le_bytes(note[0..4].try_into().unwrap()) as usize;
+        let descsz = u32::from_le_bytes(note[4..8].try_into().unwrap()) as usize;
+        let name_start = 12;
+        let desc_start = name_start + ((namesz + 3) & !3);
+        if desc_start + descsz > note.len() {
+            return None;
+        }
+        let desc = &note[desc_start..desc_start + descsz];
+        return Some(BuildId {
+            hex: desc.iter().map(|b| format!("{b:02x}")).collect(),
+            bytes: desc.to_vec(),
+        });
+    }
+    None
+}
+
+/// .build-id path for a build id: /usr/lib/debug/.build-id/xx/rest
+pub fn build_id_path(root: &Path, id: &BuildId) -> PathBuf {
+    let h = &id.hex;
+    if h.len() < 4 {
+        return root.join("usr/lib/debug/.build-id");
+    }
+    root.join(format!("usr/lib/debug/.build-id/{}/{}", &h[..2], &h[2..]))
+}
+
+/// debuginfod config paths.
+pub fn debuginfod_urls() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(v) = std::env::var("DEBUGINFOD_URLS") {
+        out.extend(v.split_whitespace().map(str::to_string));
+    }
+    for p in ["/etc/debuginfod/urls", "/etc/debuginfod.conf"] {
+        if let Ok(t) = std::fs::read_to_string(p) {
+            out.extend(
+                t.lines()
+                    .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                    .map(str::to_string),
+            );
+        }
+    }
+    out
+}
+
+/// Scan a debug root for files, indexed by build-id when present.
+pub fn scan_debug_root(root: &Path, max: usize) -> Vec<SymbolFile> {
+    let mut out = Vec::new();
+    let build_id_dir = root.join("usr/lib/debug/.build-id");
+    let mut stack = vec![build_id_dir];
+    while let Some(dir) = stack.pop() {
+        if out.len() >= max {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(SymbolFile {
+                    path: p.clone(),
+                    build_id: read_build_id(&p),
+                    is_debug: true,
+                    size: e.metadata().map(|m| m.len()).unwrap_or(0),
+                });
+                if out.len() >= max {
+                    break;
                 }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
             }
         }
-        Ok(store)
     }
+    out
+}
+
+/// Index debug files by build-id hex.
+pub fn index_by_build_id(files: &[SymbolFile]) -> BTreeMap<String, PathBuf> {
+    let mut out = BTreeMap::new();
+    for f in files {
+        if let Some(b) = &f.build_id {
+            out.insert(b.hex.clone(), f.path.clone());
+        }
+    }
+    out
+}
+
+/// Check if debuginfod is reachable (HEAD request).
+pub fn check_debuginfod(urls: &[String]) -> Vec<(String, bool)> {
+    urls.iter()
+        .map(|u| {
+            let reachable = std::process::Command::new("curl")
+                .args(["-sfI", "--max-time", "5"])
+                .arg(u)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            (u.clone(), reachable)
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_management(id: &str, name: &str) -> Management {
-        Management {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
+    #[test]
+    fn build_id_from_elf() {
+        // /bin/ls or any ELF with build-id
+        for p in ["/bin/ls", "/usr/bin/ls", "/bin/bash"] {
+            if let Ok(id) = std::fs::metadata(p) {
+                let _ = id;
+                if let Some(b) = read_build_id(Path::new(p)) {
+                    assert!(!b.hex.is_empty());
+                    assert!(b.hex.len() % 2 == 0);
+                    return;
+                }
+            }
         }
+        // synthetic minimal check: parser returns None for garbage
+        assert!(read_build_id(Path::new("/etc/hostname")).is_none());
     }
 
     #[test]
-    fn test_create() {
-        let m = DebugSymbolManagement::new("DebugSymbolManagement");
-        assert_eq!(m.name, "DebugSymbolManagement");
-        assert_eq!(m.management_count(), 0);
-        assert_eq!(m.event_count(), 0);
-    }
-
-    #[test]
-    fn test_add_management() {
-        let mut m = DebugSymbolManagement::new("DebugSymbolManagement");
-        m.add_management(sample_management("a1", "Alpha")).unwrap();
-        assert_eq!(m.management_count(), 1);
-        assert!(m.get_management("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = DebugSymbolManagement::new("DebugSymbolManagement");
-        assert!(m.add_management(sample_management("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = DebugSymbolManagement::new("DebugSymbolManagement");
-        m.add_management(sample_management("x", "One")).unwrap();
-        assert!(m.add_management(sample_management("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = DebugSymbolManagement::new("DebugSymbolManagement");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
+    fn build_id_path_layout() {
+        let id = BuildId {
+            hex: "abcdef123456".into(),
+            bytes: vec![],
         };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+        let p = build_id_path(Path::new("/"), &id);
+        assert_eq!(p, PathBuf::from("/usr/lib/debug/.build-id/ab/cdef123456"));
+    }
+
+    #[test]
+    fn index_lookup() {
+        let files = vec![SymbolFile {
+            path: PathBuf::from("/dbg/ab/cdef"),
+            build_id: Some(BuildId {
+                hex: "abcdef".into(),
+                bytes: vec![],
+            }),
+            is_debug: true,
+            size: 1,
+        }];
+        let idx = index_by_build_id(&files);
+        assert_eq!(idx.get("abcdef").unwrap(), &PathBuf::from("/dbg/ab/cdef"));
     }
 }
