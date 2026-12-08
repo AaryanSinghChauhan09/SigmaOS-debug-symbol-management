@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-debug-symbol-management — debug symbol inventory & lookup.
 //!
 //! Parses ELF build-ids, debuginfod config, and scans
