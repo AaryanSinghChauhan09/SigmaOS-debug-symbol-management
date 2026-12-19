@@ -1,6 +1,6 @@
 ---
 name: sigmaos-debug-symbol-management-maintenance
-description: Maintain SigmaOS-debug-symbol-management (system): Debug Symbol Management
+description: "Maintain SigmaOS-debug-symbol-management (system): Debug Symbol Management"
 ---
 
 # SigmaOS-debug-symbol-management Maintenance & Parity Skill
