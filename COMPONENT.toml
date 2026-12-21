@@ -7,7 +7,7 @@ description = "Debug Symbol Management"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-debug-symbol-management"]
 depends_on = []
 
 [maturity]
