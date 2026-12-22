@@ -4,7 +4,7 @@ Debug Symbol Management
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-debug-symbol-management`
 - **Maturity:** Implemented
 - **Language:** rust
 
