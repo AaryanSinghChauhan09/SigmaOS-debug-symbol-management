@@ -1,10 +1,10 @@
 # SigmaOS-debug-symbol-management
 
-Debug Symbol Management
+Debug symbol inventory & lookup.
 
 ## Overview
 
-`SigmaOS-debug-symbol-management` — Debug Symbol Management. It follows the fleet-wide
+`SigmaOS-debug-symbol-management` — Debug symbol inventory & lookup.. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 

@@ -3,7 +3,7 @@ name = "SigmaOS-debug-symbol-management"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Debug Symbol Management"
+description = "Debug symbol inventory & lookup."
 upstream = []
 
 [contract]

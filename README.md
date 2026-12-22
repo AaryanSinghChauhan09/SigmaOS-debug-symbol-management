@@ -1,6 +1,6 @@
 # SigmaOS-debug-symbol-management
 
-- **Description:** Debug Symbol Management
+- **Description:** Debug symbol inventory & lookup.
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~340 non-empty LOC
 - **Tests:** `tests/` present

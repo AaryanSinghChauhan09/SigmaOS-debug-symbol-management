@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Debug Symbol Management
+- **Description:** Debug symbol inventory & lookup.
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-debug-symbol-management` · Version `0.1.0` · Kind `development` · Category `Development`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No

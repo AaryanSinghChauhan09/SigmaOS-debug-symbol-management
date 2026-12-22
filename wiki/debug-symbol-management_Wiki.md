@@ -1,6 +1,6 @@
 # SigmaOS-debug-symbol-management Component Wiki
 
-Debug Symbol Management
+Debug symbol inventory & lookup.
 
 ## Component contract
 
