@@ -4,6 +4,7 @@ tier = 2
 stability = "beta"
 language = "rust"
 description = "Debug symbol inventory & lookup."
+license = "GPL-3.0-or-later"
 upstream = []
 
 [contract]
