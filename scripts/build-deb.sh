@@ -61,7 +61,7 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "${STAGE}/DEBIAN" \
          "${STAGE}/usr/bin" \
          "${STAGE}/usr/share/doc/sigmaos-debug-symbol-management"
-install -m 755 "target/${TARGET_SUBDIR}${PROFILE}/SigmaOS-debug-symbol-management" \
+install -m 755 "target/${TARGET_SUBDIR}${PROFILE}/SigmaOS_debug_symbol_management" \
         "${STAGE}/usr/bin/sigmaos-debug-symbol-management"
 install -m 644 debian/copyright \
         "${STAGE}/usr/share/doc/sigmaos-debug-symbol-management/copyright"
