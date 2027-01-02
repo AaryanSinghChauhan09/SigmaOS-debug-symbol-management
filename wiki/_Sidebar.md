@@ -2,6 +2,7 @@
 
 - [Home](Home.md)
 - [debug-symbol-management_Wiki](debug-symbol-management_Wiki.md) — SigmaOS-debug-symbol-management Component Wiki
+- [Development-Plan](Development-Plan.md) — SigmaOS-debug-symbol-management — Development Plan
 
 ## Fleet
 
